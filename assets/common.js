@@ -7,6 +7,9 @@ const API = 'https://script.google.com/macros/s/AKfycbyeiF2_oGk3Ai7vl57RqsBAHKoF
 const FIRM = '平安住股份有限公司・統編 90052437・07-9623551 分機555';
 const BOOK_URL = 'https://yuengshih-work.github.io/head/';   // 記帳系統
 const SIGN = '__SIGN__';
+/* 報價系統（防水 index.html／裝潢 deco.html／合約 contract.html 共用同一個後端） */
+const QUOTE_API = 'https://script.google.com/macros/s/AKfycbxEpSnSjisZhC9_DnRCjzBkbl0ysSXTgJtbvWIinxdUpTfdSGQ09Cnjnyc9ZNOX10momQ/exec';
+const QUOTE_BASE = 'https://yuengshih-work.github.io/quotation/';
 const STATUS_LIST = ['準備中', '施工中', '已完工', '已結案'];
 
 const $ = (s, e = document) => e.querySelector(s);
@@ -122,3 +125,62 @@ function formHead(f) {
 /* ---------- 案場網址 ---------- */
 function siteBase() { const u = new URL(location.href); const p = u.pathname.replace(/[^/]*$/, ''); return u.origin + p.replace(/site\/$/, ''); }
 const caseUrl = c => c.kind === 'external' ? c.url : siteBase() + 'site/?id=' + encodeURIComponent(c.id);
+
+/* ---------- 報價系統：讀取報價單／合約並算出金額 ---------- */
+// 可貼報價單連結、合約連結或單號（例：PA-20261201-001、CT-PA-20261201-001）
+function quoteRef(input) {
+  const raw = String(input || '').trim(); if (!raw) return null;
+  let id = raw;
+  try {
+    const u = new URL(raw);
+    id = u.searchParams.get('id') || u.searchParams.get('q') || '';
+    if (u.searchParams.get('q') && !u.searchParams.get('id') && /contract\.html$/.test(u.pathname)) id = 'CT-' + id;
+  } catch (e) { }
+  id = String(id).trim();
+  return id || '';
+}
+function quoteGet(id, limit = 30000) {
+  return new Promise((res, rej) => {
+    const cb = '__qcb' + Date.now() + Math.floor(Math.random() * 1e4), s = document.createElement('script');
+    const done = () => { clearTimeout(t); delete window[cb]; s.remove(); };
+    const t = setTimeout(() => { done(); rej(new Error('報價系統超過 ' + limit / 1000 + ' 秒沒有回應')); }, limit);
+    window[cb] = j => { done(); j && j.ok ? res(j) : rej(new Error(j && j.error === 'not found' ? '報價系統找不到這個單號' : '報價系統回傳錯誤：' + ((j && j.error) || ''))); };
+    s.onerror = () => { done(); rej(new Error('連不到報價系統')); };
+    s.src = QUOTE_API + '?action=get&id=' + encodeURIComponent(id) + '&callback=' + cb;
+    document.head.appendChild(s);
+  });
+}
+// 依報價單內容算出各方案未稅金額（與報價系統畫面的算法相同）
+function parseQuote(id, j) {
+  const s = j.state || {}, n = v => parseFloat(v) || 0;
+  const rowSum = items => (items || []).reduce((a, it) => { const q = n(it.qty), th = n(it.qtyTh), sale = n(it.priceSale); return a + q * ((th > 0 && sale > 0 && q >= th) ? sale : n(it.price)); }, 0);
+  const cl = s.client || null;
+  const o = { id, status: j.status || 'draft', snapUrl: j.snapUrl || '', plans: [], chosen: '', taxRate: s.taxOn ? 0.05 : 0 };
+  o.signed = o.status === 'signed' || !!(cl && (cl.signedAt || cl.signatureImg));
+  o.signedAt = (cl && cl.signedAt) ? String(cl.signedAt).slice(0, 10) : '';
+  if (s.kind === 'contract') {
+    o.page = 'contract'; o.label = '合約'; o.qNo = id;
+    o.date = s.ctDate || ''; o.name = (s.partyA || {}).name || ''; o.addr = (s.partyA || {}).addr || ''; o.phone = (s.partyA || {}).phone || '';
+    o.proj = s.projName || '';
+    const add = (s.addons || []).filter(a => a.chk).reduce((a, x) => a + n(x.sub), 0);
+    o.plans = (s.plans || []).filter(p => !s.fixedPlan || p.key === s.fixedPlan).map(p => ({ key: p.key, label: (s.plans.length > 1 ? 'PLAN ' + p.key + '　' : '') + (p.name || ''), net: n(p.work) - n(p.discount) + add }));
+    o.chosen = (cl && cl.plan) || s.fixedPlan || '';
+  } else {
+    const m = s.meta || {};
+    o.qNo = m.qNo || id; o.date = m.qDate || ''; o.name = m.cName || ''; o.addr = m.cAddr || ''; o.phone = m.cPhone || '';
+    if (Array.isArray(s.groups)) {
+      o.page = 'deco'; o.label = '裝潢報價單'; o.proj = '裝潢工程';
+      o.plans = [{ key: 'A', label: '工程合計' + (n(s.discount) ? '（已扣優惠）' : ''), net: Math.max(0, s.groups.reduce((a, g) => a + rowSum(g.items), 0) - n(s.discount)) }];
+      o.chosen = 'A';
+    } else {
+      o.page = 'index'; o.label = '防水報價單'; o.proj = '防水工程';
+      const add = (s.cats || []).reduce((a, c) => a + (c.opts || []).filter(x => x.chk).reduce((b, x) => b + n(x.sale) * n(x.qty), 0), 0);
+      const mk = k => { const p = s['plan' + k] || {}; return { key: k, label: 'PLAN ' + k + '　' + (p.name || ''), net: rowSum(p.items) + add, has: rowSum(p.items) > 0 }; };
+      if (s.mode === 'B') { const k = s.bPlan === 'B' ? 'B' : 'A'; o.plans = [mk(k)]; o.chosen = k; }
+      else { o.plans = ['A', 'B'].map(mk).filter(p => p.has); o.chosen = (cl && cl.selectedPlan) || (o.plans.length === 1 ? o.plans[0].key : ''); }
+    }
+  }
+  o.viewUrl = QUOTE_BASE + o.page + '.html?id=' + encodeURIComponent(id) + '&mode=view';
+  return o;
+}
+

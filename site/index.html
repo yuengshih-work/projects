@@ -31,6 +31,12 @@ body.admin .admtag{display:block}
 .ph .e,.plan .e{position:absolute;top:6px;left:6px;background:rgba(0,0,0,.65);color:#fff;border:0;border-radius:6px;font-size:13px;padding:4px 8px;cursor:pointer}
 .plan .e{top:14px;left:14px}
 .rowlinks{display:flex;gap:16px}
+.qrow{display:flex;gap:8px}.qrow input{flex:1}
+.qsum{margin-top:12px;border-top:1px dashed var(--line);padding-top:12px;display:grid;gap:10px}
+.qsum dl{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;margin:0;font-size:15px}.qsum dt{color:var(--muted)}.qsum dd{margin:0}
+.qplan{display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;cursor:pointer;color:var(--ink)!important;font-size:15px!important}
+.qplan input{width:auto!important}.qplan b{margin-left:auto;white-space:nowrap}
+.qchk{display:flex!important;align-items:flex-start;gap:8px;color:var(--ink)!important}.qchk input{width:auto!important;margin-top:4px}
 .eph{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
 .eph .t{position:relative;border:1px solid var(--line);border-radius:8px;overflow:hidden;background:var(--paper)}
 .eph img{width:100%;aspect-ratio:1;object-fit:cover}
@@ -90,6 +96,14 @@ body.admin .admtag{display:block}
         <label>檔案（照片或 PDF，可多選，依頁序選取）<input type="file" name="files" accept="image/*,application/pdf" multiple required></label>
         <button class="btn acc" type="submit">上傳文件</button>
       </form>
+    </div>
+    <div class="card adm">
+      <b>從報價系統匯入</b>
+      <div class="small muted" style="margin-top:4px">貼上報價單或合約的連結（或單號），會帶入線上報價單、已簽署 PDF 與金額。</div>
+      <div class="f" style="margin-top:8px">
+        <div class="qrow"><input id="qIn" placeholder="報價單連結，或單號如 PA-20261201-001" autocapitalize="off" spellcheck="false"><button class="btn" type="button" id="qLoad">讀取</button></div>
+        <div id="qBox"></div>
+      </div>
     </div>
     <div id="docList"></div>
 
@@ -211,11 +225,12 @@ function renderDocs() {
   $('#kSign').innerHTML = md ? `已簽約<span class="sub">${esc(rocS(md.date))}</span>` : '尚未簽約';
   const list = [...D.docs].sort((a, b) => String(a.date).localeCompare(String(b.date)) || String(a.createdAt).localeCompare(String(b.createdAt)));
   $('#docList').innerHTML = list.length ? list.map(d => {
-    const imgs = (d.files || []).filter(f => String(f.mime).startsWith('image/')), pdfs = (d.files || []).filter(f => f.mime === 'application/pdf');
+    const imgs = (d.files || []).filter(f => String(f.mime).startsWith('image/')), pdfs = (d.files || []).filter(f => f.mime === 'application/pdf'), links = (d.files || []).filter(f => f.mime === 'link' && /^https:\/\//.test(f.url || ''));
     return `<div class="card docc"><div class="dh"><span class="dt ${isMainDoc(d) ? 'main' : ''}">${esc(d.type)}</span><span class="muted small">${esc(roc(d.date))}</span></div>
       <h4>${esc(d.title)}</h4>
       ${imgs.length ? `<div class="grid">${imgs.map((f, i) => `<div class="ph"><a href="${img(f.id, 2400)}" target="_blank" rel="noopener"><img src="${img(f.id, 700)}" loading="lazy" alt="第${i + 1}頁"></a><div class="t">第 ${i + 1} 頁</div></div>`).join('')}</div>` : ''}
       ${pdfs.map(f => `<a class="btn ghost block" style="margin-top:8px" href="https://drive.google.com/file/d/${encodeURIComponent(f.id)}/view" target="_blank" rel="noopener">開啟 PDF：${esc(f.name || '文件')}</a>`).join('')}
+      ${links.map(f => `<a class="btn ghost block" style="margin-top:8px" href="${esc(f.url)}" target="_blank" rel="noopener">開啟${esc(f.name || '連結')}</a>`).join('')}
       ${!(d.files || []).length ? '<div class="small muted">（尚無檔案）</div>' : ''}
       ${ADMIN ? `<div class="rowlinks"><button class="link" data-ed="${esc(d.id)}">編輯／補上傳</button><button class="link" data-dd="${esc(d.id)}">刪除此文件</button></div>` : ''}</div>`;
   }).join('') : '<div class="empty">合約以紙本簽署，簽署完成後會將掃描檔上傳於此備查</div>';
@@ -231,6 +246,58 @@ $('#docForm').onsubmit = async e => {
   } catch (err) { alert('上傳失敗：' + err.message); }
   busy(false);
 };
+
+/* ---------- 從報價系統匯入 ---------- */
+let QIMP = null;
+const qDone = qNo => D.docs.filter(d => (d.files || []).some(f => f.quote === qNo));
+$('#qIn').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); $('#qLoad').click(); } };
+$('#qLoad').onclick = async () => {
+  const id = quoteRef($('#qIn').value); if (!id) return alert('請貼上報價單連結或單號');
+  busy(true, '讀取報價單…'); $('#qBox').innerHTML = '';
+  try { QIMP = parseQuote(id, await quoteGet(id)); renderQImp(); }
+  catch (err) { QIMP = null; $('#qBox').innerHTML = `<div class="small" style="color:var(--warn);margin-top:8px">${esc(err.message)}</div>`; }
+  busy(false);
+};
+function renderQImp() {
+  const q = QIMP, cur = +D.cfg.netTotal || 0, dup = qDone(q.qNo);
+  const types = ['主合約（簽署版）', '報價單', '追加合約', '變更簽認', '其他文件'];
+  const defType = q.page === 'contract' ? (q.signed ? '主合約（簽署版）' : '其他文件') : '報價單';
+  const plan = q.plans.find(p => p.key === q.chosen);
+  const planHtml = !q.plans.length ? '<div class="small muted">這張單沒有金額，只會匯入文件連結。</div>'
+    : q.plans.length === 1 ? `<div class="qplan"><span>${esc(q.plans[0].label)}</span><b>${money(q.plans[0].net)}</b></div>`
+    : q.plans.map(p => `<label class="qplan"><input type="radio" name="qPlan" value="${esc(p.key)}" ${p.key === q.chosen ? 'checked' : ''} ${q.signed && q.chosen ? 'disabled' : ''}><span>${esc(p.label)}${p.key === q.chosen && q.signed ? '　<span class="pill done">客戶已選</span>' : ''}</span><b>${money(p.net)}</b></label>`).join('');
+  $('#qBox').innerHTML = `<div class="qsum">
+    <div><span class="pill ${q.signed ? 'done' : 'part'}">${q.signed ? '客戶已簽署' + (q.signedAt ? '　' + esc(rocS(q.signedAt)) : '') : '客戶尚未簽署'}</span> <span class="pill blue">${esc(q.label)}</span></div>
+    <dl><dt>單號</dt><dd>${esc(q.qNo)}</dd><dt>日期</dt><dd>${esc(rocS(q.date) || '—')}</dd><dt>客戶</dt><dd>${esc(q.name || '—')}</dd><dt>地址</dt><dd>${esc(q.addr || '—')}</dd>
+      <dt>PDF</dt><dd>${q.snapUrl ? '有已簽署快照，會一併帶入' : '沒有 PDF 快照（只帶入線上報價單連結）'}</dd></dl>
+    <div><div class="small muted" style="margin-bottom:6px">未稅金額${q.plans.length > 1 && !(q.signed && q.chosen) ? '（請選擇方案）' : ''}</div>${planHtml}</div>
+    ${dup.length ? `<div class="small" style="color:var(--warn)">⚠ 這張單已經匯入過（${dup.map(d => esc(d.title)).join('、')}），再匯入會多一筆文件。</div>` : ''}
+    <label>文件類型<select id="qType">${opts(types, defType)}</select></label>
+    <label>名稱<input id="qTitle" value="${esc((q.page === 'contract' ? (q.proj || '工程') + '合約' : q.label) + ' ' + q.qNo)}"></label>
+    <label>簽訂日期<input type="date" id="qDate" value="${esc(q.signedAt || q.date || '')}"></label>
+    ${q.plans.length ? `<label class="qchk"><input type="checkbox" id="qNet" ${!cur || q.signed ? 'checked' : ''}><span>把未稅總價寫入本案合約金額<br><span class="small muted">目前：${cur ? money(cur) : '尚未填寫'}</span></span></label>` : ''}
+    <button class="btn acc block" type="button" id="qGo">匯入到這個案場</button>
+  </div>`;
+  $('#qGo').onclick = doQImp;
+}
+async function doQImp() {
+  const q = QIMP; if (!q) return;
+  const key = q.plans.length > 1 ? (($('#qBox input[name=qPlan]:checked') || {}).value || '') : (q.plans[0] || {}).key;
+  const setNet = !!($('#qNet') && $('#qNet').checked);
+  if (setNet && !key) return alert('請先選擇方案');
+  const p = q.plans.find(x => x.key === key), title = $('#qTitle').value.trim();
+  if (!title) return alert('請填名稱');
+  if (setNet && +D.cfg.netTotal && Math.round(+D.cfg.netTotal) !== Math.round(p.net) && !confirm(`本案合約金額會從 ${money(D.cfg.netTotal)} 改成 ${money(p.net)}，確定嗎？`)) return;
+  busy(true, '匯入中…');
+  try {
+    const r = await apiPost({ action: 'importQuote', caseId: ID, type: $('#qType').value, title: title + (p && q.plans.length > 1 ? '（' + (p.label.split('　')[0]) + '）' : ''), date: $('#qDate').value, setNet,
+      quote: { qNo: q.qNo, viewUrl: q.viewUrl, linkName: q.page === 'contract' ? '線上合約' : '線上報價單', snapUrl: q.snapUrl, net: p ? Math.round(p.net) : 0 } }, 120000);
+    QIMP = null; $('#qBox').innerHTML = ''; $('#qIn').value = '';
+    await load();
+    alert('已匯入' + (r.net ? `，合約金額已設為 ${money(r.net)}（未稅）` : '') + (r.pdf === 'link' ? '\n\n※ PDF 快照沒有權限複製，已改存報價系統的連結；客人若打不開，可在該文件「編輯／補上傳」上傳 PDF。' : ''));
+  } catch (err) { alert('匯入失敗：' + err.message); }
+  busy(false);
+}
 
 /* ---------- 工期 ---------- */
 function renderFields() {

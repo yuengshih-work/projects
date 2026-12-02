@@ -12,6 +12,8 @@
  * - 客人送出不需密碼（action: submitForm），資料進「forms」分頁，照片存到「客戶表單」資料夾
  * - 新表單會寄 Email 通知；收件人預設是部署帳號，可在指令碼屬性加 NOTIFY_EMAIL（多個用逗號分隔）
  * - 更新這版後：在編輯器執行一次 setup() 授權寄信，再「管理部署作業 → 編輯 → 新版本 → 部署」
+ *
+ * 2026-12-02：新增 action importQuote — 案場頁「從報價系統匯入」報價單／合約
  */
 
 const P = PropertiesService.getScriptProperties();
@@ -180,6 +182,7 @@ function handle_(b) {
       const files = (d.files || []).concat([{ id: f.getId(), name: b.name || '', mime: f.getMimeType() }]);
       updateRow_('docs', 'id', b.docId, { files: files }); return { id: f.getId() };
     }
+    case 'importQuote': return importQuote_(b);
     case 'deleteDoc': {
       const d = rows_('docs').find(r => r.id === b.id); if (!d) throw new Error('找不到文件');
       (d.files || []).forEach(f => trash_(f.id)); deleteRow_('docs', 'id', b.id); return {};
@@ -263,6 +266,42 @@ function deleteCase_(id) {
     throw new Error('此案場已有照片、紀錄或文件，不能刪除；請改把狀態設為「已結案」');
   rows_('forms').filter(r => r.caseId === c.id).forEach(f => updateRow_('forms', 'id', f.id, { caseId: '', status: '已聯絡' }));
   deleteRow_('cases', 'id', c.id); return {};
+}
+
+/* ================= 從報價系統匯入報價單／合約 =================
+ * 前端先向報價系統讀取報價單並算好金額，這裡負責：
+ * 1. 在案場「合約文件」新增一筆文件（附線上報價單連結）
+ * 2. 已簽署 PDF 快照：能讀到就複製一份到案場資料夾；讀不到就只存連結
+ * 3. 勾選時，把未稅總價寫入案場的合約金額
+ */
+function importQuote_(b) {
+  const c = findCase_(b.caseId), q = b.quote || {};
+  const qNo = String(q.qNo || '').trim(); if (!qNo) throw new Error('缺少報價單號');
+  const now = new Date().toISOString(), files = [];
+  const link = (url, name) => { if (/^https:\/\//.test(String(url || ''))) files.push({ id: 'link-' + uid_(), name: name, mime: 'link', url: String(url), quote: qNo }); };
+  link(q.viewUrl, q.linkName || '線上報價單');
+  let pdfNote = '';
+  if (q.snapUrl) {
+    const m = String(q.snapUrl).match(/\/d\/([\w-]{20,})/) || String(q.snapUrl).match(/[?&]id=([\w-]{20,})/);
+    let copied = null;
+    if (m) {
+      try {
+        const src = DriveApp.getFileById(m[1]);
+        copied = src.makeCopy(src.getName(), caseFolder_(c.id));
+        copied.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+      } catch (e) { copied = null; }
+    }
+    if (copied) { files.push({ id: copied.getId(), name: copied.getName(), mime: 'application/pdf', quote: qNo }); pdfNote = 'copied'; }
+    else { link(q.snapUrl, '已簽署 PDF（報價系統雲端）'); pdfNote = 'link'; }
+  }
+  const row = { id: uid_(), caseId: c.id, type: b.type || '報價單', title: String(b.title || qNo).slice(0, 200), date: String(b.date || '').slice(0, 10), files: files, createdAt: now };
+  append_('docs', row);
+  let net = null;
+  if (b.setNet && +q.net > 0) {
+    net = Math.round(+q.net);
+    updateRow_('cases', 'id', c.id, { config: Object.assign({}, c.config || {}, { netTotal: net }), updatedAt: now });
+  }
+  return { id: row.id, pdf: pdfNote, net: net };
 }
 
 function findCase_(id) {
