@@ -48,16 +48,17 @@ const apiPost = (body, limit = 60000) => fetchJ(API, { method: 'POST', headers: 
 function busy(on, t) { const s = $('#spin'); if (!s) return; s.classList.toggle('on', on); if (t) $('#spinTxt').textContent = t; }
 
 /* ---------- 金額與進度計算 ---------- */
-// 依比例拆每期未稅與稅金；比例合計 100% 時最後一期吸收尾差，確保加總等於合約總價
+// 每期金額 = 含稅總價 × 比例（四捨五入），與報價系統合約的付款金額一致；
+// 稅金依比例拆，未稅 = 該期含稅 − 稅金。比例合計 100% 時最後一期吸收尾差，確保加總等於合約總價
 function payPlan(cfg) {
-  const N = Math.round(+cfg.netTotal || 0), rate = cfg.taxRate == null ? 0.05 : +cfg.taxRate, T = Math.round(N * rate);
+  const N = Math.round(+cfg.netTotal || 0), rate = cfg.taxRate == null ? 0.05 : +cfg.taxRate, T = Math.round(N * rate), A = N + T;
   const ps = cfg.pays || []; const sumPct = ps.reduce((a, p) => a + (+p.pct || 0), 0);
-  let an = 0, at = 0;
+  let aa = 0, at = 0;
   return ps.map((p, i) => {
-    let net = Math.round(N * (+p.pct || 0) / 100), tax = Math.round(T * (+p.pct || 0) / 100);
-    if (i === ps.length - 1 && Math.abs(sumPct - 100) < 0.001) { net = N - an; tax = T - at; }
-    an += net; at += tax;
-    return { ...p, net, tax };
+    let all = Math.round(A * (+p.pct || 0) / 100), tax = Math.round(T * (+p.pct || 0) / 100);
+    if (i === ps.length - 1 && Math.abs(sumPct - 100) < 0.001) { all = A - aa; tax = T - at; }
+    aa += all; at += tax;
+    return { ...p, net: all - tax, tax };
   });
 }
 const contractTotal = cfg => { const N = Math.round(+cfg.netTotal || 0), r = cfg.taxRate == null ? 0.05 : +cfg.taxRate; return { net: N, tax: Math.round(N * r), all: N + Math.round(N * r), rate: r }; };
